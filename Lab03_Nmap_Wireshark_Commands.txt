@@ -1,0 +1,113 @@
+=====================================================================
+ LAB 03 - Network Analysis with nmap and Wireshark
+ Platform: WINDOWS  |  Use PowerShell "Run as administrator"
+ Only scan: your own PC, your own home router/devices, scanme.nmap.org
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+1. nmap: nmap.org/download -> "Latest stable release self-installer"
+   -> install with defaults (keep Npcap ticked)
+2. Wireshark: wireshark.org/download -> "Windows x64 Installer"
+   -> install with defaults
+nmap --version                                   # check nmap
+& "C:\Program Files\Wireshark\tshark.exe" -v     # check Wireshark
+ipconfig                                         # your IPv4 address + Default Gateway (router)
+
+---------------------------------------------------------------------
+STEP 3: SCANS (HOSTS, PORTS, SERVICES)
+---------------------------------------------------------------------
+nmap -sn 192.168.1.0/24                          # host discovery on your home network
+nmap scanme.nmap.org                             # basic scan (1000 common TCP ports)
+nmap -sS scanme.nmap.org                         # TCP SYN scan (half-open)
+nmap -sT scanme.nmap.org                         # TCP connect scan (full handshake)
+nmap -sT 127.0.0.1                               # scan your own PC (-sS not possible on localhost in Windows)
+nmap -sU --top-ports 20 scanme.nmap.org          # UDP scan, 20 common ports (slow)
+nmap -O 192.168.1.1                              # OS detection of your router
+nmap -sV scanme.nmap.org                         # service + version detection
+nmap -p 22,80,443 scanme.nmap.org                # only listed ports
+nmap -sV scanme.nmap.org -oN scan_results.txt    # save output to a file
+# Port states: open / closed / filtered (firewall) / open|filtered (UDP)
+
+---------------------------------------------------------------------
+STEP 4-5: NSE SCRIPTS
+---------------------------------------------------------------------
+nmap -sC -sV scanme.nmap.org                     # default scripts + versions
+nmap -A -T4 scanme.nmap.org                      # aggressive: versions + OS + scripts + traceroute
+nmap --script-help "http-*"                      # help for http scripts
+nmap --script banner -p 22,80 scanme.nmap.org    # service banners
+nmap --script http-title -p 80 scanme.nmap.org   # web page title
+nmap --script http-headers -p 80 scanme.nmap.org # web server type/version
+nmap --script http-methods -p 80 scanme.nmap.org # allowed HTTP methods
+nmap --script ssh-hostkey -p 22 scanme.nmap.org  # SSH key fingerprint
+nmap --script safe 192.168.1.1                   # all safe scripts vs your router
+nmap --script vuln 127.0.0.1                     # vulnerability check (YOUR OWN PC ONLY)
+
+---------------------------------------------------------------------
+STEP 6: CAPTURE + FILTER IN WIRESHARK
+---------------------------------------------------------------------
+# Wireshark: double-click active interface (Wi-Fi/Ethernet) -> capture starts
+ping -n 4 8.8.8.8                                # ICMP traffic
+nslookup example.com                             # DNS traffic
+nslookup scanme.nmap.org                         # DNS + scanme's IP
+# Browser: open http://scanme.nmap.org           -> HTTP traffic
+# Red square = stop; File -> Save As -> lab3.pcapng
+
+Display filters (green bar):
+ip.addr == 45.33.32.156                          # to/from an IP
+ip.src == 192.168.1.5                            # from source IP
+ip.dst == 8.8.8.8                                # to destination IP
+tcp | udp | icmp | dns | http | arp              # one protocol
+tcp.port == 80                                   # TCP port 80
+udp.port == 53                                   # UDP port 53
+frame contains "nmap"                            # packet content
+ip.addr == 45.33.32.156 && tcp.port == 80        # AND
+dns || icmp                                      # OR
+!arp                                             # NOT
+Capture filters (before capture): host 45.33.32.156  |  port 53
+
+---------------------------------------------------------------------
+STEP 7: PROTOCOL ANALYSIS
+---------------------------------------------------------------------
+tcp.flags.syn == 1 && tcp.flags.ack == 0         # TCP SYN (start of handshake)
+tcp.flags.syn == 1 && tcp.flags.ack == 1         # TCP SYN-ACK
+# Statistics -> Flow Graph                       -> 3-way handshake diagram
+udp                                              # UDP (no handshake)
+icmp.type == 8                                   # ping request
+icmp.type == 0                                   # ping reply
+http.request.method == "GET"                     # HTTP GET requests
+http.response.code == 200                        # HTTP OK responses
+# Right-click packet -> Follow -> HTTP Stream    -> plain-text page/headers
+dns.flags.response == 0                          # DNS queries
+dns.flags.response == 1                          # DNS responses
+
+---------------------------------------------------------------------
+STEP 8: ANOMALIES
+---------------------------------------------------------------------
+# Statistics -> Conversations / Endpoints / Protocol Hierarchy
+# Analyze -> Expert Information
+tcp.analysis.flags                               # retransmissions, lost segments
+tcp.flags.reset == 1                             # reset (refused) connections
+arp.duplicate-address-detected                   # possible ARP spoofing
+dns && frame.len > 300                           # large DNS packets (tunnelling?)
+
+---------------------------------------------------------------------
+STEP 9: DETECT PORT SCAN / SPIKES / DoS PATTERN
+---------------------------------------------------------------------
+# Start Wireshark capture, then:
+nmap -sS scanme.nmap.org                         # generate a port scan
+tcp.flags.syn == 1 && tcp.flags.ack == 0         # many SYNs, one IP -> many ports = scan
+tcp.flags.reset == 1                             # RSTs from closed ports
+nmap -sn 192.168.1.0/24                          # generate a ping sweep
+arp || icmp                                      # burst of requests = sweep
+# Statistics -> I/O Graphs                       -> spikes during scans
+# DoS: explain only (SYN flood = thousands of SYNs to ONE port, no ACK)
+
+---------------------------------------------------------------------
+HELP
+---------------------------------------------------------------------
+nmap -h                                          # nmap options
+& "C:\Program Files\Wireshark\tshark.exe" -h     # tshark options
+& "C:\Program Files\Wireshark\tshark.exe" -D     # list interfaces
+# Wireshark: Help -> Contents (F1); Analyze -> Display Filter Expression

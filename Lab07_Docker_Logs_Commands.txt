@@ -1,0 +1,173 @@
+=====================================================================
+ LAB 07 - Docker Container Log Collection
+ Platform: WINDOWS (Docker Desktop)  |  PowerShell
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+1. docker.com -> Docker Desktop for Windows -> install (keep "Use WSL 2")
+   -> restart if asked -> start Docker Desktop, wait for "Engine running"
+docker version                                   # client + engine versions
+docker compose version                           # Compose version
+docker run --rm hello-world                      # test containers work
+mkdir C:\Lab7; cd C:\Lab7                        # working folder
+
+---------------------------------------------------------------------
+STEP 1-2: LOGGING DRIVERS
+---------------------------------------------------------------------
+docker info --format "{{.LoggingDriver}}"        # default driver (json-file)
+docker run -d --name app busybox sh -c 'i=0; while true; do echo INFO request $i; if [ $((i % 5)) -eq 0 ]; then echo ERROR failed request $i >&2; fi; i=$((i+1)); sleep 1; done'
+                                                 # test app: INFO every 1 s, ERROR every 5 s
+docker run -d --name app-local --log-driver local busybox sh -c 'while true; do echo hello from local driver; sleep 2; done'
+                                                 # "local" driver
+docker run -d --name app-none --log-driver none busybox sh -c 'while true; do echo you will not see this; sleep 2; done'
+                                                 # "none" driver
+docker logs app-none                             # error: no logs with driver none
+docker inspect -f "{{.HostConfig.LogConfig.Type}}" app        # json-file
+docker inspect -f "{{.HostConfig.LogConfig.Type}}" app-local  # local
+# Compose file form:  logging: { driver: json-file, options: { max-size: "1m", max-file: "3" } }
+
+---------------------------------------------------------------------
+STEP 3-4: READ LOGS; ROTATION / RETENTION / BUFFER OPTIONS
+---------------------------------------------------------------------
+docker logs app                                  # all logs
+docker logs -f app                               # follow live (Ctrl + C)
+docker logs --tail 10 app                        # last 10 lines
+docker logs -t app                               # with timestamps
+docker logs --since 1m app                       # last 1 minute
+docker logs app 2>&1 | Select-String ERROR       # only errors
+docker inspect -f "{{.LogPath}}" app             # log file location (inside Docker VM)
+docker run -d --name app-opts --log-driver json-file --log-opt max-size=1m --log-opt max-file=3 --log-opt mode=non-blocking --log-opt max-buffer-size=4m busybox sh -c 'while true; do echo configured logging; sleep 1; done'
+                                                 # rotation 1 MB, keep 3 files, 4 MB buffer
+docker inspect -f "{{json .HostConfig.LogConfig}}" app-opts   # show applied options
+# Default for all containers: Docker Desktop -> Settings -> Docker Engine -> add:
+#   "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" }
+#   -> Apply & restart
+
+---------------------------------------------------------------------
+STEP 5-6: CENTRAL LOGGING DRIVERS / FORWARD TO COLLECTOR
+---------------------------------------------------------------------
+docker run -d --name collector -p 24224:24224 fluent/fluent-bit:3.1 /fluent-bit/bin/fluent-bit -i forward -o stdout -m "*"
+                                                 # log collector on port 24224
+docker run -d --name app-fwd --log-driver fluentd --log-opt fluentd-address=localhost:24224 --log-opt tag=lab7.app busybox sh -c 'i=0; while true; do echo forwarded log $i; i=$((i+1)); sleep 2; done'
+                                                 # sends its logs to the collector
+docker logs collector                            # forwarded lines (tag, container name/id)
+docker logs app-fwd                              # still readable locally (dual logging)
+# Need a server, write in record only:
+#   docker run -d --log-driver syslog --log-opt syslog-address=udp://<server-ip>:514 nginx
+#   docker run -d --name j1 --log-driver journald nginx   ;  journalctl CONTAINER_NAME=j1   (Linux)
+#   docker run -d --log-driver awslogs --log-opt awslogs-region=ap-south-1 --log-opt awslogs-group=lab7-logs --log-opt awslogs-create-group=true nginx
+
+---------------------------------------------------------------------
+STEP 7-8: EFK STACK (Elasticsearch + Fluent Bit + Kibana)
+---------------------------------------------------------------------
+docker rm -f collector app-fwd                   # free port 24224
+notepad C:\Lab7\docker-compose.yml               # create file, paste below, save
+----- docker-compose.yml -----
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:7.17.25
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "9200:9200"
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:7.17.25
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      - elasticsearch
+
+  fluent-bit:
+    image: fluent/fluent-bit:3.1
+    command: ["/fluent-bit/bin/fluent-bit", "-i", "forward", "-o", "es", "-p", "Host=elasticsearch", "-p", "Port=9200", "-p", "Logstash_Format=On", "-p", "Logstash_Prefix=docker", "-p", "Suppress_Type_Name=On", "-m", "*"]
+    ports:
+      - "24224:24224"
+    depends_on:
+      - elasticsearch
+
+  web:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        fluentd-async: "true"
+        tag: lab7.web
+
+  app:
+    image: busybox
+    command: sh -c 'i=0; while true; do echo INFO request $$i; if [ $$((i % 5)) -eq 0 ]; then echo ERROR failed request $$i >&2; fi; i=$$((i+1)); sleep 1; done'
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: localhost:24224
+        fluentd-async: "true"
+        tag: lab7.app
+------------------------------
+docker compose up -d                             # start the stack
+docker compose ps                                # 5 services running
+curl.exe http://localhost:9200                   # Elasticsearch is up
+curl.exe "http://localhost:9200/_cat/indices?v"  # docker-YYYY.MM.DD index = logs arriving
+curl.exe http://localhost:8080                   # create nginx access logs (repeat)
+docker compose logs fluent-bit                   # early "retry" warnings are normal
+wsl -d docker-desktop sysctl -w vm.max_map_count=262144   # only if Elasticsearch keeps restarting
+# Kibana http://localhost:5601 -> Stack Management -> Index Patterns -> docker-* (@timestamp)
+# Discover queries:
+log : *ERROR*                                    # error lines
+source : "stderr"                                # stderr output
+container_name : *web*                           # nginx logs only
+# Visualize Library -> Lens -> @timestamp, break down by container_name -> Save
+# Dashboard -> Create -> add visualisation + saved search -> Save
+
+---------------------------------------------------------------------
+STEP 9-10: ROTATION AND RETENTION
+---------------------------------------------------------------------
+docker run -d --name rotate --log-opt max-size=10k --log-opt max-file=2 busybox sh -c 'i=0; while true; do echo log line number $i with some padding text; i=$((i+1)); done'
+                                                 # fast logs, only 2 x 10 KB kept
+docker logs rotate | Select-Object -First 1      # first line is not 0 = old logs rotated away
+docker logs rotate | Measure-Object -Line        # only a few hundred lines kept
+docker rm -f rotate                              # remove it
+docker system df                                 # Docker disk usage
+docker container prune                           # remove stopped containers + their logs
+curl.exe -X DELETE http://localhost:9200/docker-2026.12.01   # delete an old day's index (example date)
+# Kibana -> Stack Management -> Index Lifecycle Policies -> delete after 7 days
+
+---------------------------------------------------------------------
+STEP 11-12: MONITOR AND TROUBLESHOOT
+---------------------------------------------------------------------
+docker ps                                        # status
+docker stats --no-stream                         # CPU / memory / network per container
+docker run -d --name webhc --health-cmd "wget -q -O /dev/null http://localhost/ || exit 1" --health-interval 10s nginx:alpine
+                                                 # web server with health check
+docker inspect -f "{{json .State.Health}}" webhc # health results
+docker events --since 10m                        # start/stop/die/health events (Ctrl + C)
+docker run --name crash busybox sh -c 'echo Starting service; echo FATAL config file missing >&2; exit 1'
+                                                 # app crash
+docker ps -a                                     # Exited (1)
+docker logs crash                                # cause of crash
+docker inspect -f "{{.State.ExitCode}}" crash    # exit code 1
+docker run -d --name cpuhog --cpus 0.5 busybox sh -c 'while true; do :; done'
+                                                 # CPU contention
+docker stats --no-stream                         # cpuhog ~50% CPU
+docker run --name oom --memory 20m busybox sh -c 'x=a; while true; do x=$x$x; done'
+                                                 # out of memory
+docker inspect -f "{{.State.OOMKilled}}" oom     # true (exit code 137)
+docker stop webhc                                # service disruption
+docker logs --tail 5 webhc                       # shutdown in logs
+docker events --since 5m --filter container=webhc   # kill/die/stop events
+
+---------------------------------------------------------------------
+CLEANUP
+---------------------------------------------------------------------
+docker compose down -v                           # remove EFK stack (in C:\Lab7)
+docker rm -f app app-local app-none app-opts webhc crash cpuhog oom   # remove test containers
+docker system df                                 # check space freed

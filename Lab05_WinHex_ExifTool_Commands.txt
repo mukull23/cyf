@@ -1,0 +1,119 @@
+=====================================================================
+ LAB 05 - Digital Forensics with WinHex and ExifTool
+ Platform: WINDOWS  |  Use PowerShell "Run as administrator"
+ WinHex = GUI (menu steps); ExifTool = commands
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+mkdir C:\Lab5; cd C:\Lab5                        # working folder
+
+WinHex:
+1. x-ways.net/winhex -> Download -> winhex.zip -> extract to C:\Lab5\WinHex
+2. Right-click WinHex.exe -> Run as administrator (needed to open disks)
+   Note: the free evaluation version blocks some features (e.g. saving
+   large files / disk images). If a menu says "not available in this
+   license", the lab PC needs the licensed version (ask instructor).
+
+ExifTool:
+1. exiftool.org -> "Windows Executable" (64-bit zip) -> extract to C:\Lab5\exiftool
+2. Rename "exiftool(-k).exe" to "exiftool.exe"
+   (keep the "exiftool_files" folder next to it)
+.\exiftool\exiftool.exe -ver                     # check: prints version (12.58+ needed for ImageDataHash)
+
+---------------------------------------------------------------------
+PREPARE EVIDENCE (small virtual disk with files, some deleted)
+---------------------------------------------------------------------
+diskpart                                         # opens DISKPART>
+  create vdisk file="C:\Lab5\evidence.vhd" maximum=100 type=fixed   # 100 MB virtual disk
+  select vdisk file="C:\Lab5\evidence.vhd"       # select it
+  attach vdisk                                   # connect it
+  create partition primary                       # one partition
+  format fs=fat32 quick label=EVIDENCE           # FAT32
+  assign letter=Z                                # drive Z:
+  exit                                           # back to PowerShell
+Copy-Item "$env:USERPROFILE\Pictures\*.jpg" Z:\  # copy some photos (any JPGs)
+Set-Content Z:\secret.txt "Confidential: password is Lab5@123" -Encoding ascii   # text evidence
+Remove-Item Z:\secret.txt                        # delete it (to recover later)
+Remove-Item (Get-ChildItem Z:\*.jpg | Select-Object -First 1).FullName   # delete one photo
+# Keep Z: attached: WinHex images it in Step 2
+
+Photos with metadata: take a phone photo with LOCATION ON and copy it to
+C:\Lab5\photos by USB cable (WhatsApp/email remove metadata). Or download
+sample photos from the GitHub repo "ianare/exif-samples" (some have GPS).
+mkdir C:\Lab5\photos                             # put photos here
+
+---------------------------------------------------------------------
+STEP 2: FORENSIC IMAGE WITH WINHEX
+---------------------------------------------------------------------
+# Tools -> Open Disk (F9) -> choose drive Z: (or the virtual physical disk) -> OK
+# File -> Create Disk Image -> format: Raw (.dd) or Evidence File (.e01)
+#      -> save as C:\Lab5\image.dd -> tick "compute hash" (MD5/SHA-1) -> OK
+# Write down the hash WinHex shows at the end
+Get-FileHash C:\Lab5\image.dd -Algorithm MD5     # verify the image hash matches
+
+---------------------------------------------------------------------
+STEP 3: ANALYSE FILES / FILE SYSTEM WITH WINHEX
+---------------------------------------------------------------------
+# File -> Open -> image.dd ; then Specialist -> Interpret Image File As Disk
+# Directory browser (top) -> lists files, INCLUDING deleted ones
+# Double-click a file          -> view its bytes (hex left, text right)
+# View -> Template Manager     -> "Boot Sector FAT32" -> shows file system structure
+# Navigation -> Go To Offset (Alt+G) -> jump to a byte position
+# Search -> Find Text (Ctrl+F)        -> e.g. "Confidential"
+# Search -> Find Hex Values (Ctrl+Alt+X) -> e.g. FFD8FF (JPEG start) or 25504446 (PDF start)
+
+---------------------------------------------------------------------
+STEP 4-5: METADATA WITH EXIFTOOL
+---------------------------------------------------------------------
+.\exiftool\exiftool.exe photos\photo.jpg         # all metadata of one photo
+.\exiftool\exiftool.exe -a -u -g1 photos\photo.jpg   # ALL tags (incl. unknown), grouped
+.\exiftool\exiftool.exe -time:all -a -G1 -s photos\photo.jpg   # every date/time tag
+.\exiftool\exiftool.exe -gps:all photos\photo.jpg    # GPS (location) tags
+.\exiftool\exiftool.exe -GPSPosition -n photos\photo.jpg   # GPS as decimal numbers (paste in Google Maps)
+.\exiftool\exiftool.exe -Make -Model -LensModel -ExposureTime -FNumber -ISO -Software photos\photo.jpg
+                                                 # camera / phone and settings
+.\exiftool\exiftool.exe -FileName -FileSize -FileType -MIMEType -FileModifyDate photos\photo.jpg
+                                                 # file properties
+.\exiftool\exiftool.exe -csv -r photos > metadata.csv   # metadata of ALL photos into a CSV table
+.\exiftool\exiftool.exe -FileType -FileTypeExtension photos\*   # real type vs extension (disguised files)
+# Evidence value: WHEN (DateTimeOriginal), WHERE (GPS), WHICH DEVICE (Make/Model),
+#                 EDITED? (Software = e.g. Adobe Photoshop)
+
+---------------------------------------------------------------------
+STEP 6-7: FILE CARVING / RECOVER DELETED FILES (WINHEX)
+---------------------------------------------------------------------
+# Deleted files: directory browser -> deleted entries -> right-click -> Recover/Copy
+#                -> save to C:\Lab5\recovered
+# Carving: Tools -> Disk Tools -> File Recovery by Type
+#          -> tick JPEG, PDF, ZIP/DOCX ... -> output folder C:\Lab5\carved -> OK
+#          (searches unallocated space for file signatures: JPEG = FF D8 FF ... FF D9)
+dir C:\Lab5\recovered                            # recovered files
+dir C:\Lab5\carved                               # carved files (no original names)
+
+---------------------------------------------------------------------
+STEP 8-9: INTEGRITY CHECKING AND TAMPER DETECTION
+---------------------------------------------------------------------
+# WinHex: Tools -> Compute Hash -> SHA-256 of the open file/disk
+Get-FileHash C:\Lab5\image.dd -Algorithm SHA256  # same hash later = image unchanged
+
+Copy-Item photos\photo.jpg photos\copy.jpg       # make a copy to "tamper" with
+Get-FileHash photos\photo.jpg, photos\copy.jpg   # identical hashes = identical files
+.\exiftool\exiftool.exe -Artist="Someone Else" -DateTimeOriginal="2020:01:01 10:00:00" photos\copy.jpg
+                                                 # change metadata (ExifTool keeps copy.jpg_original)
+Get-FileHash photos\photo.jpg, photos\copy.jpg   # hashes now DIFFER = file was modified
+.\exiftool\exiftool.exe -DateTimeOriginal -Artist photos\photo.jpg photos\copy.jpg
+                                                 # shows exactly which metadata changed
+.\exiftool\exiftool.exe -ImageDataHash -api ImageHashType=SHA256 photos\photo.jpg photos\copy.jpg
+                                                 # hash of the PICTURE only: still the same
+                                                 # -> only metadata was changed, not the image
+# Edit copy.jpg in Paint and save, then:
+.\exiftool\exiftool.exe -Software -ModifyDate photos\copy.jpg   # editing software / dates often reveal edits
+.\exiftool\exiftool.exe -all= photos\copy.jpg    # (privacy demo) remove ALL metadata
+
+---------------------------------------------------------------------
+CLEANUP
+---------------------------------------------------------------------
+Dismount-DiskImage -ImagePath C:\Lab5\evidence.vhd   # disconnect drive Z:
+# Delete C:\Lab5 after the record is done

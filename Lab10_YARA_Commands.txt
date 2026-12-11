@@ -1,0 +1,263 @@
+=====================================================================
+ CS17239 Cyber Forensics Lab - Experiment 10
+ Malware Detection and File Analysis Using YARA
+ Step-by-step procedure (Windows PowerShell; Linux commands also given)
+=====================================================================
+
+NOTES
+- YARA reads RULES (patterns to look for) and scans FILES for them.
+  A rule = name + meta (info) + strings (patterns) + condition (when
+  to report a match).
+- Command format:  yara64.exe [OPTIONS] RULE_FILE FILE_OR_FOLDER
+  (options always come BEFORE the rule file)
+- Rule files are plain text with the extension .yar
+- Take a screenshot of each command and its output.
+
+
+---------------------------------------------------------------------
+PART 1: INSTALL YARA AND EXPLORE IT
+---------------------------------------------------------------------
+
+1. Install
+
+ Windows:
+   Go to github.com/VirusTotal/yara -> Releases -> download
+   yara-v4.5.x-...-win64.zip -> extract it to C:\Lab10\yara
+   (it contains yara64.exe and yarac64.exe)
+mkdir C:\Lab10\samples; cd C:\Lab10              -> working folder + folder for test files
+   If you get an error about VCRUNTIME140.dll, install the "Microsoft
+   Visual C++ Redistributable (x64)" from Microsoft and try again.
+
+ Linux (Ubuntu/Kali):
+sudo apt install yara                            -> install from the package manager
+   (on Linux, type "yara" wherever this file says .\yara\yara64.exe)
+
+2. Verify the installation and version
+.\yara\yara64.exe -v                             -> prints the version, e.g. 4.5.x
+
+3. Explore the command-line options
+.\yara\yara64.exe -h                             -> list of all options
+
+ Important options:
+   -s   print the matching strings and their offsets (where in the file)
+   -c   print only the NUMBER of matches
+   -m   print the rule's meta information
+   -n   print rules that did NOT match
+   -r   scan folders recursively (including sub-folders)
+   -w   hide warnings
+   -p N use N threads (faster on big folders)
+   -f   fast mode (stop at first hit of each string)
+   -L   print the length of each matched string
+   -g   print rule tags;  -t TAG = only rules with that tag
+   -i NAME  only run the rule with that name
+   -d VAR=VALUE  give a value to an external variable
+   -C   the rule file is compiled (made with yarac64.exe)
+   -v   version;  -h  help
+
+4. Run a sample rule against a test file
+notepad C:\Lab10\sample.yar                      -> Notepad asks to create the file -> Yes
+   Paste this, save, close:
+-----------------------------------------------------------------
+rule Hello_Rule
+{
+    strings:
+        $hello = "hello"
+    condition:
+        $hello
+}
+-----------------------------------------------------------------
+Set-Content samples\test.txt "hello world" -Encoding ascii   -> test file containing "hello"
+.\yara\yara64.exe sample.yar samples\test.txt    -> output: Hello_Rule samples\test.txt  (= match)
+.\yara\yara64.exe -s sample.yar samples\test.txt -> also shows: 0x0:$hello: hello  (found at byte 0)
+
+ Compile the rule (optional, faster for big rule sets):
+.\yara\yarac64.exe sample.yar sample.yarc        -> compiled rule file
+.\yara\yara64.exe -C sample.yarc samples\test.txt  -> run the compiled rule
+
+5. Document: write the install steps, the version, and the commands
+   above in your record with screenshots.
+
+ IMPORTANT (Windows PowerShell): create test files with
+ Set-Content ... -Encoding ascii, as shown. The ">" and Out-File
+ commands save text as UTF-16, where every letter is followed by a
+ zero byte, so a normal text rule will NOT match. (Question B uses this
+ on purpose to show the "wide" modifier.)
+
+
+---------------------------------------------------------------------
+QUESTION A: BASIC STRING-BASED DETECTION
+---------------------------------------------------------------------
+
+notepad C:\Lab10\ruleA.yar                       -> create the rule file, paste, save:
+-----------------------------------------------------------------
+rule Suspicious_Text_Detection
+{
+    meta:
+        author = "Your Name"
+        description = "Detects files containing at least 2 suspicious words"
+    strings:
+        $s1 = "password"
+        $s2 = "backdoor"
+        $s3 = "cmd.exe"
+    condition:
+        2 of ($s*)
+}
+-----------------------------------------------------------------
+  1. Rule name:  Suspicious_Text_Detection
+  2. Three strings: $s1, $s2, $s3
+  3. Condition: "2 of ($s*)" = at least 2 of the 3 strings must be present
+
+Sample files:
+Set-Content samples\a1.txt "The backdoor connects using cmd.exe" -Encoding ascii
+Set-Content samples\a2.txt "Enter your password, run cmd.exe and install the backdoor" -Encoding ascii
+Set-Content samples\a3.txt "This is a normal meeting note" -Encoding ascii
+Set-Content samples\a4.txt "Your password expires soon" -Encoding ascii
+
+4. Run the rule against all of them:
+.\yara\yara64.exe ruleA.yar samples              -> scans every file in the folder
+.\yara\yara64.exe -s ruleA.yar samples           -> also shows which strings matched and where
+.\yara\yara64.exe -m ruleA.yar samples           -> also shows the meta (author, description)
+.\yara\yara64.exe -n ruleA.yar samples           -> shows the files that did NOT match
+
+5. Results and explanation:
+   a1.txt  MATCH     -> contains "backdoor" and "cmd.exe" (2 of 3)
+   a2.txt  MATCH     -> contains all 3 strings
+   a3.txt  no match  -> contains none of the strings
+   a4.txt  no match  -> contains only "password" (1 of 3; condition needs 2)
+   Conclusion: the condition controls how strict the rule is; "2 of"
+   avoids false alarms from files that just mention "password".
+
+
+---------------------------------------------------------------------
+QUESTION B: CASE-INSENSITIVE AND MULTIPLE STRING MATCHING
+---------------------------------------------------------------------
+
+notepad C:\Lab10\ruleB.yar                       -> create the rule file, paste, save:
+-----------------------------------------------------------------
+rule Case_Insensitive_Keywords
+{
+    meta:
+        description = "Ransom note keywords, any upper/lower case"
+    strings:
+        $a = "malware" nocase wide ascii
+        $b = "ransom"  nocase wide ascii
+        $c = "bitcoin" nocase wide ascii
+        $d = "invoice" nocase wide ascii
+    condition:
+        ($a and $b) or ($c and not $d)
+}
+
+rule Case_Sensitive_Keywords
+{
+    meta:
+        description = "Same words WITHOUT nocase, for comparison"
+    strings:
+        $a = "malware"
+        $b = "ransom"
+    condition:
+        $a and $b
+}
+-----------------------------------------------------------------
+  1. Modifiers:
+       nocase -> ignore upper/lower case (MALWARE = malware = MaLwArE)
+       ascii  -> match normal 1-byte text
+       wide   -> also match UTF-16 text (2 bytes per letter, common in
+                 Windows programs and malware)
+  2. Four textual patterns: malware, ransom, bitcoin, invoice
+  3. Logical operators in the condition:
+       ($a and $b)        -> both "malware" AND "ransom"
+       or                 -> OR
+       ($c and not $d)    -> "bitcoin" but NOT "invoice"
+                            (a normal invoice mentioning bitcoin is excluded)
+
+4. Sample files with different combinations:
+Set-Content samples\b1.txt "MALWARE detected. Pay RANSOM now" -Encoding ascii
+Set-Content samples\b2.txt "Send BitCoin to this wallet" -Encoding ascii
+Set-Content samples\b3.txt "Bitcoin payment for Invoice 42" -Encoding ascii
+Set-Content samples\b4.txt "Malware scan complete" -Encoding ascii
+Set-Content samples\b5.txt "malware and ransom in lowercase" -Encoding ascii
+Set-Content samples\b6.txt "MALWARE RANSOM" -Encoding Unicode     -> UTF-16 ("wide") text
+
+.\yara\yara64.exe ruleB.yar samples              -> run both rules on all files
+.\yara\yara64.exe -s ruleB.yar samples\b1.txt    -> shows the matched text in its real case
+
+Results and explanation:
+   File    Case_Insensitive   Case_Sensitive   Why
+   b1.txt  MATCH              no               MALWARE + RANSOM in capitals; only nocase finds them
+   b2.txt  MATCH              no               BitCoin present, no "invoice" -> ($c and not $d)
+   b3.txt  no                 no               Bitcoin present BUT "Invoice" too -> "not $d" blocks it
+   b4.txt  no                 no               only "malware", no "ransom"
+   b5.txt  MATCH              MATCH            lowercase, so both rules match
+   b6.txt  MATCH              no               UTF-16 text; only the "wide" rule finds it
+   (the a*.txt and test.txt files match nothing here)
+
+
+---------------------------------------------------------------------
+QUESTION C: HEXADECIMAL PATTERN MATCHING
+---------------------------------------------------------------------
+
+notepad C:\Lab10\ruleC.yar                       -> create the rule file, paste, save:
+-----------------------------------------------------------------
+rule Hex_Pattern_Detection
+{
+    meta:
+        description = "Windows executables (MZ/PE) and a custom byte marker"
+    strings:
+        $mz     = { 4D 5A }                               // "MZ" at start of every .exe/.dll
+        $dosmsg = { 54 68 69 73 20 70 72 6F 67 72 61 6D } // "This program"
+        $pe     = { 50 45 00 00 }                         // "PE" signature
+        $marker = { DE AD ?? EF [0-4] CA FE }             // ?? = any byte, [0-4] = 0 to 4 any bytes
+    condition:
+        ($mz at 0 and $pe and $dosmsg) or $marker
+}
+-----------------------------------------------------------------
+  1. Hex byte patterns: written in { } as hex bytes
+       4D 5A = "MZ", the first 2 bytes of every Windows program
+       50 45 00 00 = "PE\0\0", the Portable Executable signature
+  2. Wildcards:
+       ??     -> any single byte
+       [0-4]  -> a "jump": any 0 to 4 bytes
+       (also possible: 4? = any byte starting with 4; ( 01 | 02 ) = either byte)
+     "at 0" -> the pattern must be at the very start of the file
+
+3. Sample binary files:
+Copy-Item C:\Windows\System32\notepad.exe samples\     -> real Windows program
+Copy-Item C:\Windows\System32\calc.exe samples\        -> real Windows program
+Copy-Item C:\Windows\Web\Wallpaper\Windows\img0.jpg samples\   -> a picture (not a program)
+[IO.File]::WriteAllBytes("C:\Lab10\samples\c1.bin", [byte[]](0x01,0x02,0xDE,0xAD,0x99,0xEF,0x00,0x00,0xCA,0xFE,0x03))
+                                                 -> marker with 2 bytes between EF and CA FE
+[IO.File]::WriteAllBytes("C:\Lab10\samples\c2.bin", [byte[]](0xDE,0xAD,0x99,0xEF,0x00,0x00,0x00,0x00,0x00,0xCA,0xFE))
+                                                 -> marker with 5 bytes between (more than 4)
+[IO.File]::WriteAllBytes("C:\Lab10\samples\c3.bin", [byte[]](0x00,0x11,0x22,0x33))
+                                                 -> random bytes, no pattern
+Format-Hex samples\c1.bin                        -> view the bytes of a file in hex
+
+.\yara\yara64.exe ruleC.yar samples              -> run the rule on all files
+.\yara\yara64.exe -s ruleC.yar samples\notepad.exe   -> shows offsets of MZ, "This program", PE
+.\yara\yara64.exe -s ruleC.yar samples\c1.bin    -> shows where the marker was found
+
+4. Results and explanation:
+   notepad.exe  MATCH     -> starts with MZ, has "This program" and the PE signature
+   calc.exe     MATCH     -> same: every Windows program has these
+   img0.jpg     no match  -> a JPEG starts with FF D8 FF, not MZ
+   c1.bin       MATCH     -> DE AD (any byte) EF, then 2 bytes, then CA FE; 2 is within [0-4]
+   c2.bin       no match  -> 5 bytes between EF and CA FE; more than [0-4] allows
+   c3.bin       no match  -> none of the patterns
+   Conclusion: hex patterns find binary signatures (file types, malware
+   byte sequences) that text strings cannot; wildcards and jumps let
+   one rule match small variations.
+
+
+---------------------------------------------------------------------
+EXTRA: RUN ALL RULES TOGETHER
+---------------------------------------------------------------------
+
+.\yara\yara64.exe -w -s ruleC.yar C:\Windows\System32\drivers\etc\hosts   -> a text file, no match
+.\yara\yara64.exe -r -c ruleA.yar C:\Lab10       -> count matches, scanning sub-folders too
+.\yara\yara64.exe -i Case_Sensitive_Keywords ruleB.yar samples   -> run only one rule from the file
+
+
+---------------------------------------------------------------------
+CLEANUP
+---------------------------------------------------------------------
+ - Keep C:\Lab10 until your record is done, then delete it.

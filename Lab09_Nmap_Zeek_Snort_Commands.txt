@@ -1,0 +1,130 @@
+=====================================================================
+ LAB 09 - Traffic Analysis and Intrusion Detection: Nmap, Zeek, Snort
+ Platform: LINUX (Zeek and Snort are Linux tools)
+ On the Windows lab PC use WSL (Ubuntu) - steps below.
+ Only scan: scanme.nmap.org, your own PC, your own network.
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+Windows -> Ubuntu (WSL), in PowerShell "Run as administrator":
+wsl --install -d Ubuntu-24.04                    # install Ubuntu; restart PC; set username/password
+# Open "Ubuntu" from the Start menu. All commands below run there.
+
+sudo apt update                                  # refresh package list
+sudo apt install -y nmap tcpdump curl dnsutils snort   # nmap, capture tool, Snort
+# Snort asks: interface -> eth0 ; HOME_NET -> your network from "ip a"
+
+Zeek (official repository):
+echo 'deb http://download.opensuse.org/repositories/security:/zeek/xUbuntu_24.04/ /' | sudo tee /etc/apt/sources.list.d/security:zeek.list
+                                                 # add Zeek repository
+curl -fsSL https://download.opensuse.org/repositories/security:zeek/xUbuntu_24.04/Release.key | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/security_zeek.gpg > /dev/null
+                                                 # add its signing key
+sudo apt update && sudo apt install -y zeek      # install (mail question -> "No configuration")
+echo 'export PATH=$PATH:/opt/zeek/bin' >> ~/.bashrc && source ~/.bashrc   # add Zeek to PATH
+zeek --version                                   # check Zeek
+snort -V                                         # check Snort (2.9.x)
+nmap --version                                   # check nmap
+ip a                                             # your IP + network (eth0), e.g. 172.20.5.10/20
+ip route                                         # gateway ("default via ...")
+mkdir ~/lab9 && cd ~/lab9                        # working folder
+
+---------------------------------------------------------------------
+NMAP
+---------------------------------------------------------------------
+nmap scanme.nmap.org                             # 1. basic scan
+nmap -sT scanme.nmap.org                         # 2. TCP connect scan
+nmap --open scanme.nmap.org                      # 3. only open ports + services
+nmap -sV scanme.nmap.org                         # 4. service + version detection
+nmap -sn 172.20.0.0/20                           # 5. active hosts on YOUR network (use your range)
+nmap -sV scanme.nmap.org -oN nmap_results.txt    # save results for the record
+
+---------------------------------------------------------------------
+CAPTURE TRAFFIC (or use the instructor's PCAP)
+---------------------------------------------------------------------
+# Terminal 1:
+cd ~/lab9 && sudo tcpdump -i eth0 -w lab9.pcap   # start capture
+# Terminal 2 (open another Ubuntu window):
+curl http://scanme.nmap.org                      # HTTP traffic
+curl http://testphp.vulnweb.com                  # HTTP traffic
+dig example.com                                  # DNS traffic
+ping -c 4 8.8.8.8                                # ICMP traffic
+nmap -sT scanme.nmap.org                         # port scan (for detection)
+# Terminal 1: Ctrl + C to stop -> lab9.pcap
+
+---------------------------------------------------------------------
+ZEEK
+---------------------------------------------------------------------
+nano ~/lab9/portscan.zeek                        # create detection script, paste below, Ctrl+O Enter Ctrl+X
+----- portscan.zeek -----
+@load base/frameworks/notice
+
+module Lab9;
+
+export {
+    redef enum Notice::Type += { Port_Scan };
+}
+
+global ports_seen: table[addr, addr] of set[port];
+
+event new_connection(c: connection)
+    {
+    local src = c$id$orig_h;
+    local dst = c$id$resp_h;
+    if ( [src, dst] !in ports_seen )
+        ports_seen[src, dst] = set();
+    add ports_seen[src, dst][c$id$resp_p];
+    if ( |ports_seen[src, dst]| == 50 )
+        NOTICE([$note=Port_Scan, $conn=c,
+                $msg=fmt("%s contacted 50 different ports on %s", src, dst)]);
+    }
+-------------------------
+mkdir ~/lab9/zeek-out && cd ~/lab9/zeek-out      # output folder for logs
+zeek -C -r ../lab9.pcap ../portscan.zeek         # analyse capture (-C = ignore checksums)
+ls                                               # conn.log dns.log http.log notice.log ...
+zeek-cut id.orig_h id.orig_p id.resp_h id.resp_p proto service duration orig_bytes resp_bytes conn_state < conn.log | head -20
+                                                 # a. conn.log: IPs, ports, protocol, duration, bytes, state
+zeek-cut query qtype_name answers < dns.log      # b. dns.log: queries + answers
+zeek-cut host method uri status_code user_agent < http.log   # c. http.log: requests + responses
+zeek-cut note msg < notice.log                   # d. notice.log: Lab9::Port_Scan alert
+zeek-cut proto service < conn.log | sort | uniq -c           # protocols used
+zeek-cut id.orig_h id.resp_h < conn.log | sort | uniq -c | sort -rn   # host-to-host communication
+zeek-cut id.resp_h < conn.log | sort | uniq -c | sort -rn | head      # most contacted destinations
+zeek-cut conn_state < conn.log | sort | uniq -c  # states: SF normal, REJ rejected, S0 no reply
+zeek-cut id.orig_h id.resp_h id.resp_p conn_state < conn.log | grep -E "REJ|S0" | head
+                                                 # unusual/failed connection attempts (scan)
+# If Zeek install fails, run it with Docker from ~/lab9:
+#   docker run --rm -v "$PWD":/lab -w /lab/zeek-out zeek/zeek zeek -C -r ../lab9.pcap ../portscan.zeek
+
+---------------------------------------------------------------------
+SNORT
+---------------------------------------------------------------------
+sudo nano /etc/snort/snort.conf                  # set: ipvar HOME_NET 172.20.0.0/20 (your network)
+sudo snort -T -c /etc/snort/snort.conf           # test config -> "successfully validated"
+ls /etc/snort/rules                              # predefined rule files
+cat /etc/snort/rules/*.rules | grep -c "^alert"  # number of predefined rules
+grep -m 3 "^alert" /etc/snort/rules/icmp.rules   # example predefined rules
+# Rule parts: action | protocol | src IP src port -> dst IP dst port | (options: msg, sid, rev)
+#   alert   tcp      any any        ->  any 80        (msg:"..."; flags:S; sid:1000001; rev:1;)
+
+sudo nano /etc/snort/rules/local.rules           # custom rules, paste below, save
+----- local.rules -----
+alert tcp any any -> any 80 (msg:"LAB9 Connection attempt to web port 80"; flags:S; sid:1000001; rev:1;)
+alert icmp any any -> any any (msg:"LAB9 ICMP packet between hosts"; sid:1000002; rev:1;)
+alert tcp any any -> any any (msg:"LAB9 Possible port scan - many SYN packets"; flags:S; detection_filter:track by_src, count 20, seconds 5; sid:1000003; rev:1;)
+-----------------------
+grep local.rules /etc/snort/snort.conf           # check local.rules is included
+sudo snort -T -c /etc/snort/snort.conf           # re-test config
+
+cd ~/lab9
+sudo snort -q -A console -k none -c /etc/snort/snort.conf -r lab9.pcap
+                                                 # run on the capture, alerts on screen
+sudo snort -q -A console -k none -c /etc/snort/snort.conf -r lab9.pcap | grep -o "LAB9[^[]*" | sort | uniq -c
+                                                 # count alerts per custom rule
+sudo snort -q -A console -k none -c /etc/snort/snort.conf -i eth0
+                                                 # LIVE mode on eth0 (Ctrl + C to stop)
+# while live, in Terminal 2:  ping -c 3 8.8.8.8   and   nmap -sT scanme.nmap.org
+# Alert format: time [**] [gid:sid:rev] message [**] [Priority] {PROTO} src -> dst
+# Snort 3 instead of 2:
+#   snort -c /usr/local/etc/snort/snort.lua -R /etc/snort/rules/local.rules -r lab9.pcap -A alert_fast -k none

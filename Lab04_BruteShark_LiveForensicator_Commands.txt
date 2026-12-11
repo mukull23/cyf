@@ -1,0 +1,93 @@
+=====================================================================
+ LAB 04 - Network Forensics with BruteShark and Live-Forensicator
+ Platform: WINDOWS  |  Use PowerShell "Run as administrator"
+ Npcap is needed (installed with Wireshark in Lab 3)
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+mkdir C:\Lab4; cd C:\Lab4                        # working folder
+
+BruteShark:
+1. Install ".NET Core 3.1 Desktop Runtime (x64)" (+ ".NET Core 3.1 Runtime"
+   for the CLI) from Microsoft's .NET download page
+2. github.com/odedshimon/BruteShark -> Releases -> download:
+     BruteSharkDesktopInstaller_x64.msi  (GUI - run to install)
+     BruteSharkCli.exe                   (CLI - save in C:\Lab4)
+.\BruteSharkCli.exe --help                       # check BruteShark CLI
+
+Live-Forensicator:
+1. github.com/Johnng007/Live-Forensicator -> Code -> Download ZIP
+   -> extract to C:\Lab4\Live-Forensicator
+cd C:\Lab4\Live-Forensicator\Windows             # script folder
+Get-ChildItem -Recurse | Unblock-File            # remove "downloaded" block
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass   # allow scripts in this window only
+.\Forensicator.ps1 -USAGE                        # check: list of options
+.\Forensicator.ps1 -VERSION                      # version
+2. etl2pcapng.exe must be in the Forensicator-Share folder (for PCAP);
+   if missing: github.com/microsoft/etl2pcapng -> Releases -> put it there
+# Defender may flag it (bundles WinPmem); ask lab admin to allow it
+
+---------------------------------------------------------------------
+STEP 2-3: LIVE CAPTURE (INTERFACE, FILTERS)
+---------------------------------------------------------------------
+Get-NetAdapter                                   # interface names (Wi-Fi / Ethernet)
+
+cd C:\Lab4
+.\BruteSharkCli.exe -l Wi-Fi -m Credentials,NetworkMap,FileExtracting,DNS -o C:\Lab4\bs_live
+                                                 # live capture; Ctrl + C to stop and save results
+# BruteShark GUI: live capture -> pick interface, BPF filter (e.g. tcp port 80 / port 21),
+#                 promiscuous mode -> start / stop
+
+cd C:\Lab4\Live-Forensicator\Windows
+.\Forensicator.ps1 -PCAP PCAP -OPERATOR "Your Name" -CASE "LAB04" -TITLE "Lab 4 Network Forensics" -LOCATION "Cyber Forensics Lab" -DEVICE "Lab PC"
+                                                 # collects evidence + 120 s traffic capture
+# Output: <PC-NAME>\artifacts\PCAP\<PC-NAME>.pcapng and <PC-NAME>\reports\index.html
+
+Test traffic (while capturing):
+# Browser: http://testphp.vulnweb.com/login.php  -> log in with test / test (plain-text HTTP)
+ftp test.rebex.net                               # log in demo / password, "ls", "bye" (plain-text FTP)
+nslookup example.com                             # DNS
+runas /user:fakeuser cmd                         # type any password -> failed logon (event 4625)
+
+---------------------------------------------------------------------
+STEP 4: ANALYSE WITH BRUTESHARK
+---------------------------------------------------------------------
+# GUI: add pcap file(s) -> tick Credentials, Network Map, Files Extracting, DNS
+#      -> enable Build TCP/UDP Sessions -> Run
+#      Tabs: Passwords, Hashes, Network Map, Sessions, DNS, Files
+mkdir C:\Lab4\pcaps                              # put pcap files here
+.\BruteSharkCli.exe -m Credentials,NetworkMap,FileExtracting,DNS -d C:\Lab4\pcaps -o C:\Lab4\bs_results
+                                                 # analyse all pcaps in the folder
+
+---------------------------------------------------------------------
+STEP 5-6: FLOWS, TCP STREAMS, FILES, VISUALISATION
+---------------------------------------------------------------------
+# Forensicator report: <PC-NAME>\reports\index.html -> network section
+#   (connections + owning process, listening ports, DNS cache, firewall)
+# BruteShark: Sessions tab (TCP streams), Files tab, Network Map
+# Wireshark: Follow -> TCP Stream; File -> Export Objects -> HTTP;
+#            Statistics -> Conversations / I/O Graphs
+
+---------------------------------------------------------------------
+STEP 7-8: ANOMALIES AND IOCs
+---------------------------------------------------------------------
+.\Forensicator.ps1 -EVTX EVTX -HASHCHECK HASHCHECK -RANSOMWARE RANSOMWARE -OPERATOR "Your Name" -CASE "LAB04" -TITLE "Lab 4 IOC Check" -LOCATION "Cyber Forensics Lab" -DEVICE "Lab PC"
+                                                 # event logs + malware hash check + ransomware check
+# IOCs: unknown foreign IPs / odd ports / beaconing; failed logons (4625);
+#       plain-text passwords; large uploads; long DNS queries
+
+---------------------------------------------------------------------
+STEP 9-10: EVIDENCE AND ARTIFACTS
+---------------------------------------------------------------------
+Get-FileHash C:\Lab4\Live-Forensicator\Windows\<PC-NAME>\artifacts\PCAP\*.pcapng -Algorithm SHA256
+                                                 # hash the capture (chain of custody)
+nslookup test.rebex.net                          # FTP server IP for the record
+# Wireshark: headers (expand IP/TCP), payload (Follow TCP Stream),
+#            metadata (Statistics -> Capture File Properties)
+
+---------------------------------------------------------------------
+CLEANUP
+---------------------------------------------------------------------
+Remove-Item C:\Lab4 -Recurse                     # delete (contains captured passwords) after lab

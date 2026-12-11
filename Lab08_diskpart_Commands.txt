@@ -1,0 +1,106 @@
+=====================================================================
+ LAB 08 - diskpart: Disk Partitioning and Management
+ Platform: WINDOWS  |  Command Prompt or PowerShell "Run as administrator"
+ SAFETY: practise on a VIRTUAL disk (.vhd) so your real disk is never
+ touched. NEVER "select disk 0" (that is usually your Windows disk).
+ Always check with "list disk" before deleting/formatting anything.
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+# Nothing to install: diskpart is built into Windows.
+mkdir C:\Lab8                                    # folder for the virtual disk
+
+---------------------------------------------------------------------
+STEP 1-2: OPEN DISKPART
+---------------------------------------------------------------------
+# Start menu -> type "cmd" -> right-click -> Run as administrator
+diskpart                                         # prompt changes to DISKPART>
+help                                             # list of all diskpart commands
+help create                                      # help for one command
+
+---------------------------------------------------------------------
+STEP 3-4: LIST DISKS, VOLUMES, PARTITIONS
+---------------------------------------------------------------------
+list disk                                        # all disks (number, size, free, GPT *)
+list volume                                      # all volumes (letter, label, file system, size)
+
+# Create the practice virtual disk (1 GB):
+create vdisk file="C:\Lab8\lab8.vhd" maximum=1024 type=expandable   # virtual disk file
+select vdisk file="C:\Lab8\lab8.vhd"             # select it
+attach vdisk                                     # connect it like a real disk
+list disk                                        # a NEW disk appears (1024 MB) -> note its number, e.g. Disk 1
+
+---------------------------------------------------------------------
+STEP 5: SELECT DISK / VOLUME
+---------------------------------------------------------------------
+select disk 1                                    # select the NEW virtual disk (use YOUR number!)
+detail disk                                      # check: it is the 1 GB "Msft Virtual Disk"
+convert mbr                                      # MBR style (needed for extended/logical partitions)
+list partition                                   # partitions on selected disk (none yet)
+
+---------------------------------------------------------------------
+STEP 6: CREATE PRIMARY, EXTENDED, LOGICAL PARTITIONS
+---------------------------------------------------------------------
+create partition primary size=300                # primary partition, 300 MB
+format fs=ntfs label="PRIMARY1" quick           # format it NTFS
+assign letter=P                                  # drive P:
+create partition extended                        # extended partition = rest of disk
+create partition logical size=200                # logical partition inside extended, 200 MB
+format fs=fat32 label="LOGICAL1" quick          # format it FAT32
+assign letter=L                                  # drive L:
+create partition logical size=150                # second logical partition, 150 MB
+format fs=ntfs label="LOGICAL2" quick           # format it NTFS
+assign letter=M                                  # drive M:
+list partition                                   # shows Primary, Extended, Logical (note numbers)
+list volume                                      # shows P:, L:, M: with labels/file systems
+
+---------------------------------------------------------------------
+STEP 7-8: DELETE A PARTITION
+---------------------------------------------------------------------
+list partition                                   # find the number of the 2nd logical (150 MB)
+select partition 4                               # select it (use YOUR number from the list)
+detail partition                                 # check it is the 150 MB LOGICAL2 (M:)
+delete partition                                 # delete it
+list partition                                   # it is gone; space is free inside extended
+
+---------------------------------------------------------------------
+STEP 9: FORMAT A PARTITION
+---------------------------------------------------------------------
+list volume                                      # find the volume number of L:
+select volume L                                  # select by drive letter
+format fs=ntfs label="FORMATTED" quick           # re-format L: from FAT32 to NTFS with a new label
+list volume                                      # L: now NTFS, label FORMATTED
+
+---------------------------------------------------------------------
+STEP 10: SHRINK AND EXTEND (resize)
+---------------------------------------------------------------------
+select volume P                                  # the 300 MB NTFS primary
+shrink querymax                                  # how much it can shrink
+shrink desired=100                               # shrink by 100 MB -> 200 MB
+list volume                                      # P: is now ~200 MB
+extend size=50                                   # grow by 50 MB into the free space -> ~250 MB
+list volume                                      # P: is now ~250 MB
+# (shrink/extend work on NTFS volumes; extend needs free space right after the partition)
+
+---------------------------------------------------------------------
+STEP 11: DISK ATTRIBUTES
+---------------------------------------------------------------------
+select disk 1                                    # the virtual disk (YOUR number)
+attributes disk                                  # show attributes (Read-only: No)
+attributes disk set readonly                     # make the disk read-only (like a write-blocker)
+attributes disk                                  # Read-only: Yes -> files on P:/L: cannot be changed
+attributes disk clear readonly                   # back to writable
+select volume P                                  # (extra) volume attributes
+attributes volume                                # show volume attributes
+attributes volume set hidden                     # hide drive P: from File Explorer
+attributes volume clear hidden                   # show it again
+
+---------------------------------------------------------------------
+CLEANUP
+---------------------------------------------------------------------
+select vdisk file="C:\Lab8\lab8.vhd"             # select the virtual disk
+detach vdisk                                     # disconnect it (P:, L: disappear)
+exit                                             # leave diskpart
+del C:\Lab8\lab8.vhd                             # delete the virtual disk file (cmd)

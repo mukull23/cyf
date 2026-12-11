@@ -1,0 +1,132 @@
+=====================================================================
+ LAB 02 - System Call Analysis with strace
+ Platform: LINUX (strace is Linux-only)
+ On the Windows lab PC use WSL (Ubuntu) - steps below.
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+Windows -> Ubuntu (WSL), in PowerShell "Run as administrator":
+wsl --install -d Ubuntu-24.04                    # install Ubuntu; restart PC; set username/password
+# Then open "Ubuntu" from the Start menu. All commands below run there.
+
+sudo apt update                                  # refresh package list
+sudo apt install -y strace gcc curl              # strace + C compiler (+ curl for later)
+# (Fedora/RHEL: sudo dnf install strace   |   CentOS: sudo yum install strace)
+strace -V                                        # check: strace version
+mkdir ~/lab2 && cd ~/lab2                        # working folder
+
+---------------------------------------------------------------------
+STEP 1: FIRST RUN
+---------------------------------------------------------------------
+strace ls                                        # every system call made by "ls"
+strace -h                                        # all options
+# Output format:  syscall(arguments) = return value
+#   e.g. openat(AT_FDCWD, "/etc/hostname", O_RDONLY) = 3   (3 = file descriptor)
+#        -1 ENOENT (No such file or directory)           = failed call
+
+---------------------------------------------------------------------
+STEP 2: TRACE A SAMPLE PROGRAM (name, args, return values, timestamps)
+---------------------------------------------------------------------
+cat > sample.c << 'EOF'
+#include <stdio.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main() {
+    char buf[100];
+    int fd = open("/etc/hostname", O_RDONLY);       /* open a file   */
+    int n = read(fd, buf, sizeof buf);              /* read it       */
+    write(1, buf, n);                               /* print it      */
+    close(fd);
+    pid_t p = fork();                               /* child process */
+    if (p == 0) { execlp("echo", "echo", "hello from child", NULL); _exit(1); }
+    wait(NULL);
+    open("/nonexistent/file", O_RDONLY);            /* will fail     */
+    return 0;
+}
+EOF
+                                                 # creates the sample C program
+gcc sample.c -o sample                           # compile it
+./sample                                         # run normally
+strace ./sample                                  # trace its system calls
+strace -o trace.txt ./sample                     # save the trace to a file
+cat trace.txt                                    # read the saved trace
+strace -t ./sample                               # timestamp (hh:mm:ss) on each call
+strace -tt ./sample                              # timestamp with microseconds
+strace -r ./sample                               # time since previous call
+strace -T ./sample                               # time spent INSIDE each call <...>
+strace -f ./sample                               # also trace the child (fork) process
+strace -s 200 ./sample                           # show longer strings (default 32 chars)
+
+---------------------------------------------------------------------
+STEP 3: ANALYSE THE OUTPUT (common calls)
+---------------------------------------------------------------------
+# execve  -> program starts (path + arguments)
+# brk/mmap-> memory allocation, loading libraries (.so files)
+# openat  -> open a file  (return = file descriptor, or -1 error)
+# read    -> read bytes from a file descriptor
+# write   -> write bytes (fd 1 = screen, fd 2 = error output)
+# close   -> close a file descriptor
+# clone   -> fork() = create a child process (returns child PID)
+# wait4   -> parent waits for the child
+# exit_group -> program ends (with exit code)
+strace -f -e trace=openat,read,write,close,clone,execve,wait4,exit_group ./sample
+                                                 # only the important calls, child included
+
+---------------------------------------------------------------------
+STEP 4: FILTER SYSTEM CALLS
+---------------------------------------------------------------------
+strace -e trace=openat ./sample                  # only one syscall
+strace -e trace=openat,read,write ./sample       # a few syscalls
+strace -e trace=file ls                          # category: file-related calls
+strace -e trace=process ./sample                 # category: fork/exec/exit
+strace -e trace=network curl -s http://example.com -o /dev/null   # category: network calls
+strace -e trace=memory ls                        # category: memory calls
+strace -c ls                                     # SUMMARY table: count, time, errors per syscall
+strace -c -f ./sample                            # summary including child
+sleep 300 &                                      # start a background process
+sudo strace -p $!                                # attach to it by PID (Ctrl + C to detach)
+# ($! = PID of last background process; or use: pgrep sleep)
+
+---------------------------------------------------------------------
+STEP 5: ERRORS AND TROUBLESHOOTING
+---------------------------------------------------------------------
+strace -e trace=openat cat /nonexistent.txt      # ENOENT = file not found
+strace -e trace=openat cat /etc/shadow           # EACCES = permission denied (run as normal user)
+strace -Z ls /root /tmp                          # show ONLY failed calls
+strace -z ls /tmp                                # show ONLY successful calls
+strace -f -e trace=connect bash -c 'echo > /dev/tcp/127.0.0.1/9'   # ECONNREFUSED = nothing listening on port 9
+strace -c cat /nonexistent.txt                   # "errors" column in summary
+# Common errors: ENOENT (no file), EACCES (permission), EPERM (not allowed),
+#   EBADF (bad file descriptor), EAGAIN (try again), ECONNREFUSED (port closed)
+
+---------------------------------------------------------------------
+STEP 6: SECURITY VULNERABILITIES
+---------------------------------------------------------------------
+LD_LIBRARY_PATH=/tmp/fakelibs strace -e trace=openat ls 2>&1 | grep fakelibs
+                                                 # program searches /tmp/fakelibs for its libraries
+                                                 # FIRST (ENOENT): an attacker who can write there
+                                                 # could plant a fake library (library hijacking)
+strace -f -e trace=openat bash -c 'echo secret > /tmp/out.txt'
+                                                 # writes to a predictable /tmp file (unsafe temp file)
+touch test.txt; strace -e trace=fchmodat chmod 777 test.txt
+                                                 # world-writable permissions being set (insecure)
+strace -f -s 200 -e trace=sendto,write curl -s -u student:secret123 http://example.com -o /dev/null
+                                                 # "Authorization: Basic ..." sent in plain text over HTTP
+echo -n "c3R1ZGVudDpzZWNyZXQxMjM=" | base64 -d  # decode it -> student:secret123 (credential leak)
+
+---------------------------------------------------------------------
+STEP 7: FORENSIC ANALYSIS (reconstruct events)
+---------------------------------------------------------------------
+strace -f -tt -e trace=execve,openat,connect,unlinkat -o suspicious.txt bash -c 'cat /etc/passwd > /tmp/.hidden; curl -s http://example.com -o /dev/null; rm /tmp/.hidden'
+                                                 # trace a "suspicious" script: reads passwd,
+                                                 # hides a copy, connects out, deletes evidence
+grep execve suspicious.txt                       # which programs ran
+grep passwd suspicious.txt                       # sensitive file accessed
+grep connect suspicious.txt                      # network connections (IP + port)
+grep unlinkat suspicious.txt                     # files deleted
+sleep 600 &                                      # pretend suspicious process
+sudo strace -f -tt -p $! -o evidence.txt         # attach + record with timestamps (Ctrl + C)
+# Write the timeline from the -tt timestamps: time -> what happened

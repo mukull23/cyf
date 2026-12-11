@@ -1,0 +1,96 @@
+=====================================================================
+ LAB 01 - Memory Analysis with Volatility 3
+ Platform: WINDOWS  |  Use PowerShell "Run as administrator"
+ (NOT Command Prompt: there "vol" is a built-in Windows command)
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+1. Python: python.org -> Download -> run installer
+   -> TICK "Add Python to PATH" -> Install
+2. Volatility 3:
+pip install volatility3                          # install Volatility 3
+vol -h                                           # check: help + plugin list appears
+3. WinPmem (memory capture tool):
+   github.com/Velocidex/WinPmem -> Releases -> download winpmem_mini_x64_rc2.exe
+   -> save it in your Downloads folder
+   (If its driver is blocked: use Magnet DumpIt or Magnet RAM Capture instead)
+
+---------------------------------------------------------------------
+STEP 1: ACQUIRE MEMORY
+---------------------------------------------------------------------
+cd $env:USERPROFILE\Downloads                    # go to Downloads
+# (optional) open Notepad, a browser, and cmd running "ping google.com -t" first
+.\winpmem_mini_x64_rc2.exe mem.raw               # capture RAM into mem.raw
+dir mem.raw                                      # size should be about the PC's RAM size
+certutil -hashfile mem.raw SHA256                # hash of the evidence (write it down)
+
+---------------------------------------------------------------------
+STEP 2: FIRST LOOK
+---------------------------------------------------------------------
+vol -f mem.raw windows.info                      # OS version, build, capture time
+vol -f mem.raw windows.modules                   # loaded kernel modules
+vol -f mem.raw windows.driverscan                # drivers
+
+---------------------------------------------------------------------
+STEP 3: PROCESS ANALYSIS
+---------------------------------------------------------------------
+vol -f mem.raw windows.pslist                    # running processes (PID, PPID, time)
+vol -f mem.raw windows.pstree                    # parent-child tree
+vol -f mem.raw windows.psscan                    # scan for hidden / ended processes
+vol -f mem.raw windows.cmdline                   # command line of each process
+vol -f mem.raw windows.dlllist --pid <PID>       # DLLs loaded by one process
+vol -f mem.raw windows.getsids --pid <PID>       # user (SID) owning the process
+# Suspicious: misspelled names (scvhost.exe), 2nd lsass.exe, svchost.exe whose
+# parent is not services.exe, programs running from Temp/AppData
+
+---------------------------------------------------------------------
+STEP 4: NETWORK ANALYSIS
+---------------------------------------------------------------------
+vol -f mem.raw windows.netscan                   # connections: IP, port, state, PID, process
+vol -f mem.raw windows.netstat                   # active connections (other view)
+vol -f mem.raw -r csv windows.netscan > netscan.csv   # save as CSV for report
+
+---------------------------------------------------------------------
+STEP 5: FILE ANALYSIS
+---------------------------------------------------------------------
+vol -f mem.raw windows.filescan > files.txt      # all files in memory (offset + path)
+findstr /i "notepad Desktop Documents .exe" files.txt   # search the list
+vol -f mem.raw windows.handles --pid <PID>       # files/handles opened by a process
+mkdir dumped                                     # folder for extracted files
+vol -f mem.raw -o dumped windows.dumpfiles --virtaddr <OFFSET>   # extract one file
+vol -f mem.raw -o dumped windows.dumpfiles --pid <PID>           # extract files of a process
+dir dumped                                       # file sizes
+Get-FileHash dumped\* -Algorithm SHA256          # hashes of extracted files
+
+---------------------------------------------------------------------
+STEP 6: REGISTRY ANALYSIS
+---------------------------------------------------------------------
+vol -f mem.raw windows.registry.hivelist         # registry hives in memory
+vol -f mem.raw windows.registry.printkey --key "Software\Microsoft\Windows\CurrentVersion\Run"   # user startup programs
+vol -f mem.raw windows.registry.printkey --key "Microsoft\Windows\CurrentVersion\Run"            # machine startup programs
+vol -f mem.raw windows.registry.printkey --key "ControlSet001\Control\ComputerName\ComputerName" # computer name
+vol -f mem.raw windows.registry.userassist       # programs the user ran
+vol -f mem.raw windows.svcscan                   # installed services
+
+---------------------------------------------------------------------
+STEP 7: MALWARE DETECTION
+---------------------------------------------------------------------
+vol -f mem.raw windows.malware.malfind           # injected code (RWX memory, "MZ" header)
+vol -f mem.raw windows.malware.psxview           # hidden processes
+vol -f mem.raw windows.malware.ldrmodules --pid <PID>   # hidden DLLs
+vol -f mem.raw windows.ssdt                      # rootkit hooks in system call table
+vol -f mem.raw windows.callbacks                 # kernel callbacks (rootkits)
+vol -f mem.raw windows.malware.hollowprocesses   # process hollowing
+mkdir mal                                        # folder for dumped code
+vol -f mem.raw -o mal windows.malware.malfind --pid <PID> --dump   # dump suspicious memory
+Get-FileHash mal\* -Algorithm SHA256             # hash it, search the hash on VirusTotal
+vol -f mem.raw -r csv timeliner.Timeliner > timeline.csv   # (bonus) timeline of events
+
+---------------------------------------------------------------------
+HELP / CLEANUP
+---------------------------------------------------------------------
+vol -h                                           # all plugins
+vol windows.pslist -h                            # help for one plugin
+del mem.raw                                      # delete dump after lab (contains passwords)

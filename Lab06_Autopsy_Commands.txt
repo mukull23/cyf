@@ -1,0 +1,114 @@
+=====================================================================
+ LAB 06 - Digital Forensics Investigation with Autopsy
+ Platform: WINDOWS  |  Use PowerShell "Run as administrator"
+ Autopsy = GUI (menu steps); evidence disk made with commands
+=====================================================================
+
+---------------------------------------------------------------------
+INSTALL
+---------------------------------------------------------------------
+1. autopsy.com -> Download -> Windows 64-bit installer (.msi)
+2. Run the installer with defaults -> open Autopsy from the Start menu
+mkdir C:\Lab6; cd C:\Lab6                        # working folder
+
+---------------------------------------------------------------------
+PREPARE EVIDENCE DISK (200 MB virtual disk)
+---------------------------------------------------------------------
+diskpart                                         # opens DISKPART>
+  create vdisk file="C:\Lab6\evidence.vhd" maximum=200 type=fixed   # virtual disk file
+  select vdisk file="C:\Lab6\evidence.vhd"       # select it
+  attach vdisk                                   # connect it
+  create partition primary                       # one partition
+  format fs=fat32 quick label=EVIDENCE           # FAT32
+  assign letter=Z                                # drive Z:
+  exit                                           # back to PowerShell
+
+Copy-Item "$env:USERPROFILE\Pictures\*.jpg" Z:\  # "old" photos
+Format-Volume -DriveLetter Z -FileSystem FAT32 -NewFileSystemLabel EVIDENCE
+                                                 # quick format: old photos only recoverable by CARVING
+Set-Content Z:\secret.txt "Confidential project. Password is Lab6@123. Contact suspect@example.com" -Encoding ascii
+                                                 # file with keywords
+Set-Content Z:\notes.txt "Meeting at 5 pm. Transfer the confidential files." -Encoding ascii
+Copy-Item "$env:USERPROFILE\Pictures\<photo1>.jpg" Z:\photo1.jpg   # normal photo
+Copy-Item "$env:USERPROFILE\Pictures\<photo2>.jpg" Z:\photo2.jpg   # photo to delete
+Copy-Item "$env:USERPROFILE\Pictures\<photo3>.jpg" Z:\holiday.txt  # photo disguised as .txt
+Remove-Item Z:\photo2.jpg                        # deleted file
+Remove-Item Z:\notes.txt                         # deleted file
+Dismount-DiskImage -ImagePath C:\Lab6\evidence.vhd   # disconnect drive Z:
+Get-FileHash C:\Lab6\evidence.vhd -Algorithm MD5     # evidence hash (write it down)
+Get-FileHash C:\Lab6\evidence.vhd -Algorithm SHA256  # evidence hash (write it down)
+
+---------------------------------------------------------------------
+STEP 2: CONFIGURE AUTOPSY
+---------------------------------------------------------------------
+# Tools -> Options:
+#   Application -> Maximum JVM memory
+#   View        -> time zone; hide known/slack files
+#   Ingest      -> number of threads
+#   Hash Sets   -> import known-good / known-bad hash sets
+#   Keyword Search -> keyword lists, string extraction
+
+---------------------------------------------------------------------
+STEP 3-4: CREATE CASE
+---------------------------------------------------------------------
+# New Case -> Name: Lab6_Investigation, Base Directory: C:\Lab6\Cases
+#   -> Case Number: CS17239-06, Examiner: name/phone/email, Notes -> Finish
+# Integrity: Autopsy is read-only; hash + Data Source Integrity module prove no change
+
+---------------------------------------------------------------------
+STEP 5-6: ADD EVIDENCE
+---------------------------------------------------------------------
+# Add Data Source -> host: generate new -> "Disk Image or VM File"
+#   -> C:\Lab6\evidence.vhd -> time zone -> enter MD5/SHA-256 from above
+# Ingest modules to tick: Recent Activity, Hash Lookup, File Type Identification,
+#   Extension Mismatch Detector, Embedded File Extractor, Picture Analyzer,
+#   Keyword Search (Email, IP, Phone, URL lists), Interesting Files,
+#   PhotoRec Carver, Data Source Integrity -> Finish (wait for progress bar)
+
+---------------------------------------------------------------------
+STEP 7-8: ANALYSE FILE SYSTEM
+---------------------------------------------------------------------
+# Data Sources -> evidence.vhd -> vol      -> browse folders
+# File Views -> File Types (By Extension / MIME) -> images, documents
+# File Views -> Deleted Files              -> photo2.jpg, notes.txt
+# Analysis Results -> Extension Mismatch   -> holiday.txt (really JPEG)
+# Bottom pane: Hex | Text | Application | File Metadata (MAC times, hash)
+# Tools -> File Search by Attributes       -> name, size, MIME type, date, MD5
+# Right-click file -> Extract File(s)      -> export
+
+---------------------------------------------------------------------
+STEP 9-10: KEYWORD SEARCH AND FILTERS
+---------------------------------------------------------------------
+# Keyword Search box (top right):
+confidential                                     # Exact Match
+password                                         # Substring Match
+[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}            # Regular Expression: email addresses
+# Keyword Lists button -> built-in Email / IP / Phone / URL lists
+# Own list: Tools -> Options -> Keyword Search -> New List "Lab6Keywords"
+#   -> right-click data source -> Run Ingest Modules -> Keyword Search
+# Results: Analysis Results -> Keyword Hits
+# Tag: right-click file -> Add File Tag -> Notable Item / Follow Up
+
+---------------------------------------------------------------------
+STEP 11-12: CARVING / DELETED FILE RECOVERY
+---------------------------------------------------------------------
+# File Views -> Deleted Files -> File System   -> files with old directory entries
+# Data Sources -> evidence.vhd -> vol -> $CarvedFiles -> photos from before the
+#   format, carved by signature (JPEG FF D8 FF ... FF D9), no names/dates
+# $Unalloc -> raw unallocated space
+# Right-click -> Extract File(s) -> save recovered files
+
+---------------------------------------------------------------------
+STEP 13-14: TIMELINE
+---------------------------------------------------------------------
+# Tools -> Timeline -> views: Counts | Details | List
+# Filters: event type (Modified/Accessed/Changed/Created), data source, text
+# Reconstruct: photos copied -> volume formatted -> secret.txt created ->
+#              photo2.jpg + notes.txt deleted (note times)
+
+---------------------------------------------------------------------
+REPORT / CLEANUP
+---------------------------------------------------------------------
+# Generate Report -> HTML Report (all results or tagged items only)
+Dismount-DiskImage -ImagePath C:\Lab6\evidence.vhd   # if still attached
+# Delete C:\Lab6 after the record is done
